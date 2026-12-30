@@ -292,17 +292,10 @@
   .lv-req { color: var(--req); }
   .lv-info { color: var(--fg-3); }
 
-  /* ---------- 柱状图 ---------- */
-  .bars { display: flex; gap: var(--sp-2); align-items: flex-end; height: 120px; margin: var(--sp-5) 0 var(--sp-5); }
-  .bar {
-    flex: 1; min-height: 4px; position: relative; cursor: default;
-    background: linear-gradient(180deg, var(--bar-top), var(--bar-bot));
-    border-radius: var(--r-sm) var(--r-sm) 0 0;
-    transition: filter var(--t-fast);
-  }
-  .bar:hover { filter: brightness(1.15); }
-  .bar b { position: absolute; top: -19px; left: 50%; transform: translateX(-50%); font-size: var(--fz-xs); color: var(--fg-2); font-weight: 600; }
-  .bar i { position: absolute; bottom: -21px; left: 50%; transform: translateX(-50%); font-size: var(--fz-xs); color: var(--fg-3); font-style: normal; }
+  /* ---------- 折线图 ---------- */
+  .line-chart { width: 100%; margin-top: var(--sp-2); }
+  .line-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .line-chart text { font-family: var(--sans); }
 
   .hint { font-size: var(--fz-sm); color: var(--fg-3); margin: var(--sp-2) 0 0; line-height: 1.65; }
   .hint code { font-family: var(--mono); font-size: var(--fz-sm); background: var(--surface-2); padding: 1px 5px; border-radius: 4px; color: var(--fg-2); }
@@ -391,12 +384,17 @@
   <section id="tab-usage" class="hidden">
     <div class="cards" id="usageCards"></div>
     <div class="card" style="margin-top:12px">
-      <h3>最近 7 天调用</h3>
-      <div class="bars" id="usageBars"></div>
-      <div style="height:24px"></div>
+      <h3>最近 7 天趋势<span class="spacer"></span><span class="muted" style="font-weight:400;font-size:var(--fz-xs)"><span style="color:var(--accent)">━</span> 调用次数（左轴）　<span style="color:var(--warn)">━</span> 消耗 credit（右轴）</span></h3>
+      <div class="line-chart" id="usageChart"></div>
     </div>
     <div class="card" style="margin-top:12px">
-      <h3>按模型排行</h3>
+      <h3>按模型排行<span class="spacer"></span><span class="muted" id="usageDateLabel" style="font-weight:400;font-size:var(--fz-sm)"></span></h3>
+      <div class="row" style="margin-bottom:10px">
+        <button class="btn" id="usagePrevDay" onclick="shiftUsageDate(-1)" title="前一天">← 前一天</button>
+        <input type="date" id="usageDate" onchange="onUsageDateChange()" title="选择统计日期" />
+        <button class="btn" id="usageNextDay" onclick="shiftUsageDate(1)" title="后一天">后一天 →</button>
+        <button class="btn" id="usageTodayBtn" onclick="goUsageToday()">回到今天</button>
+      </div>
       <div class="table-wrap"><table id="usageTable"><thead><tr>
         <th>模型</th><th>站点</th><th>调用</th><th>失败</th><th>入 token</th><th>出 token</th><th>消耗 credit</th>
       </tr></thead><tbody></tbody></table></div>
@@ -668,8 +666,36 @@ async function probeVisible() {
 }
 
 // ---------- 用量 ----------
-async function loadUsage() {
-  const u = await api('/usage');
+let usageSelectedDate = ''; // 当前「按模型排行」查看的日期（YYYY-MM-DD，本地时区）
+let usageLoadSeq = 0;       // 防止快速切换日期时旧响应覆盖新响应
+
+function localDateKey(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function offsetDateKey(dateStr, delta) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  if (!y || !m || !d) return localDateKey();
+  return localDateKey(new Date(y, m - 1, d + delta));
+}
+
+async function loadUsage(date) {
+  const seq = ++usageLoadSeq;
+  if (date) usageSelectedDate = date;
+  const u = await api('/usage' + (usageSelectedDate ? '?date=' + encodeURIComponent(usageSelectedDate) : ''));
+  if (seq !== usageLoadSeq) return;
+  // 首次进入或未指定日期时，以服务端本地「今天」为准；服务端回退日期也同步回控件
+  usageSelectedDate = u.selectedDate || u.today.date;
+  const todayDate = u.today.date;
+  const dateInput = $('usageDate');
+  dateInput.value = usageSelectedDate;
+  dateInput.max = todayDate;
+  const isToday = usageSelectedDate >= todayDate;
+  $('usageNextDay').disabled = isToday;
+  $('usageTodayBtn').disabled = usageSelectedDate === todayDate;
+  $('usageDateLabel').textContent = isToday ? `（${usageSelectedDate} · 今天）` : `（${usageSelectedDate}）`;
+
   const t = u.today;
   $('usageCards').innerHTML = `
     <div class="card"><h3>今日</h3>
@@ -682,20 +708,105 @@ async function loadUsage() {
       <div class="kv"><span>输入 / 输出 token</span><span>${u.totals.promptTokens} / ${u.totals.completionTokens}</span></div>
       <div class="kv"><span>消耗 credit</span><span>${(+u.totals.credit).toFixed(3)}</span></div>
     </div>`;
-  const max = Math.max(1, ...u.recent.map((d) => d.calls));
-  $('usageBars').innerHTML = u.recent.map((d) => `
-    <div class="bar" style="height:${Math.max(3, (d.calls / max) * 100)}%" title="${d.date} 调用 ${d.calls} 次 / ${(+d.credit).toFixed(3)} credit">
-      <b>${d.calls}</b><i>${d.date.slice(5)}</i></div>`).join('');
-  $('usageTable').querySelector('tbody').innerHTML = u.byModel.slice(0, 40).map((m) => `
+  renderUsageChart(u.recent, usageSelectedDate);
+  const rows = u.dayByModel || [];
+  $('usageTable').querySelector('tbody').innerHTML = rows.map((m) => `
     <tr><td><code>${esc(m.model)}</code></td><td>${esc(m.site)}</td><td>${m.calls}</td>
       <td>${m.errors || ''}</td><td>${m.promptTokens}</td><td>${m.completionTokens}</td>
-      <td>${(+m.credit).toFixed(3)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">暂无数据</td></tr>';
+      <td>${(+m.credit).toFixed(3)}</td></tr>`).join('') || `<tr><td colspan="7" class="muted">${esc(usageSelectedDate)} 暂无数据</td></tr>`;
+}
+
+// 让 4 等分网格刻度落在整齐的数值上（0, step, 2*step...）
+function niceAxisMax(val) {
+  if (!(val > 0)) return 1;
+  const rough = val / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  const norm = rough / mag;
+  const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  return step * mag * 4;
+}
+
+/** 双折线图：调用次数（左轴，accent 蓝）与消耗 credit（右轴，warn 橙）各自独立刻度。 */
+function renderUsageChart(recent, selectedDate) {
+  const box = $('usageChart');
+  if (!recent || !recent.length) {
+    box.innerHTML = '<div class="muted" style="padding:28px 0;text-align:center">暂无数据</div>';
+    return;
+  }
+  const W = 760, H = 250, pad = { l: 48, r: 56, t: 30, b: 34 };
+  const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const n = recent.length;
+  const x = (i) => (n === 1 ? pad.l + pw / 2 : pad.l + (pw * i) / (n - 1));
+  const maxCalls = niceAxisMax(Math.max(...recent.map((d) => +d.calls || 0)));
+  const maxCredit = niceAxisMax(Math.max(...recent.map((d) => +d.credit || 0)));
+  const yCalls = (v) => pad.t + ph - ((+v || 0) / maxCalls) * ph;
+  const yCredit = (v) => pad.t + ph - ((+v || 0) / maxCredit) * ph;
+  const fmtTick = (v) => String(Number(v.toFixed(2)));
+
+  const grid = [0, 1, 2, 3, 4].map((k) => {
+    const r = k / 4;
+    const y = pad.t + ph - ph * r;
+    return `<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="var(--line-soft)" stroke-width="1" />
+      <text x="${pad.l - 8}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--fg-3)">${fmtTick(maxCalls * r)}</text>
+      <text x="${W - pad.r + 8}" y="${y + 4}" text-anchor="start" font-size="11" fill="var(--warn)">${fmtTick(maxCredit * r)}</text>`;
+  }).join('');
+
+  // 若下方排行选中的日期在趋势范围内，用浅色底纹标出对应位置
+  const selIdx = recent.findIndex((d) => d.date === selectedDate);
+  const bandW = n > 1 ? pw / (n - 1) * 0.55 : pw * 0.2;
+  const selBand = selIdx >= 0
+    ? `<rect x="${Math.max(pad.l, x(selIdx) - bandW / 2)}" y="${pad.t}" width="${Math.min(bandW, pad.l + pw - Math.max(pad.l, x(selIdx) - bandW / 2))}" height="${ph}" fill="var(--accent-soft)" rx="4" />`
+    : '';
+
+  const callsPts = recent.map((d, i) => `${x(i)},${yCalls(d.calls)}`).join(' ');
+  const creditPts = recent.map((d, i) => `${x(i)},${yCredit(d.credit)}`).join(' ');
+
+  const labels = recent.map((d, i) => {
+    const cx = x(i);
+    const yc = yCalls(d.calls), yk = yCredit(d.credit);
+    const ykLabel = Math.min(yk + 18, pad.t + ph - 4);
+    const active = d.date === selectedDate;
+    return `
+      <text x="${cx}" y="${Math.max(14, yc - 10)}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--accent)">${d.calls}</text>
+      <circle cx="${cx}" cy="${yc}" r="3.5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2" />
+      <text x="${cx}" y="${ykLabel}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--warn)">${(+d.credit).toFixed(2)}</text>
+      <circle cx="${cx}" cy="${yk}" r="3.5" fill="var(--surface)" stroke="var(--warn)" stroke-width="2" />
+      <text x="${cx}" y="${H - 10}" text-anchor="middle" font-size="11" font-weight="${active ? '700' : '400'}" fill="${active ? 'var(--accent)' : 'var(--fg-3)'}">${d.date.slice(5)}</text>
+      <circle cx="${cx}" cy="${yc}" r="14" fill="transparent"><title>${esc(d.date)} 调用 ${d.calls} 次</title></circle>
+      <circle cx="${cx}" cy="${yk}" r="14" fill="transparent"><title>${esc(d.date)} 消耗 ${(+d.credit).toFixed(3)} credit</title></circle>`;
+  }).join('');
+
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="最近 7 天调用次数与消耗 credit 折线图">
+    ${selBand}
+    ${grid}
+    <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="var(--line)" />
+    <line x1="${W - pad.r}" y1="${pad.t}" x2="${W - pad.r}" y2="${pad.t + ph}" stroke="var(--line)" />
+    <polyline points="${callsPts}" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+    <polyline points="${creditPts}" fill="none" stroke="var(--warn)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+    ${labels}
+  </svg>`;
+}
+
+function shiftUsageDate(delta) {
+  const base = usageSelectedDate || localDateKey();
+  const next = offsetDateKey(base, delta);
+  const maxDate = $('usageDate').max || localDateKey();
+  loadUsage(next > maxDate ? maxDate : next);
+}
+
+function onUsageDateChange() {
+  const v = $('usageDate').value;
+  loadUsage(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : localDateKey());
+}
+
+function goUsageToday() {
+  loadUsage($('usageDate').max || localDateKey());
 }
 
 async function resetUsage() {
   if (!confirm('确定清空用量统计？')) return;
   await api('/usage/reset', { method: 'POST' });
-  loadUsage();
+  loadUsage(usageSelectedDate);
 }
 
 // ---------- 日志 ----------

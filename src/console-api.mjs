@@ -290,7 +290,7 @@ export async function handleConsoleApi(ctx) {
   // ---- 用量统计 ----
   if (p === '/usage' && method === 'GET') {
     const days = Number(url.searchParams.get('days') || 7);
-    return sendJson(res, 200, usageSnapshot(days));
+    return sendJson(res, 200, usageSnapshot(days, url.searchParams.get('date')));
   }
   if (p === '/usage/reset' && method === 'POST') {
     resetUsage();

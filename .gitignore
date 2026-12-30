@@ -39,3 +39,6 @@ zcode-proxy-deploy/
 zcode-api-master.zip
 _src/
 .tools/
+
+# WorkBuddy 本地会话工作记录（不入库）
+.workbuddy/

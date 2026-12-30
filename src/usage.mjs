@@ -117,11 +117,16 @@ export function recordBalance(site, remain) {
   scheduleSave();
 }
 
-/** 汇总：今天 / 最近 N 天 / 按模型排行 / 余额趋势。 */
-export function usageSnapshot(days = 7) {
+/**
+ * 汇总：今天 / 最近 N 天 / 按模型排行 / 指定日期按模型排行 / 余额趋势。
+ * date 形如 YYYY-MM-DD，非法或未传时回退为今天；无记录日期返回空 dayByModel。
+ */
+export function usageSnapshot(days = 7, date) {
   ensureLoaded();
   const today = todayKey();
   const t = data.days[today] || { calls: 0, errors: 0, promptTokens: 0, completionTokens: 0, credit: 0, models: {} };
+  const selectedDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : today;
+  const dayModels = data.days[selectedDate]?.models || {};
   const keys = Object.keys(data.days).sort().slice(-days);
   const recent = keys.map((k) => ({ date: k, ...data.days[k], models: undefined }));
   const totals = { calls: 0, errors: 0, promptTokens: 0, completionTokens: 0, credit: 0 };
@@ -146,6 +151,8 @@ export function usageSnapshot(days = 7) {
   return {
     today: { date: today, ...t, models: undefined },
     todayByModel: Object.values(t.models || {}).sort((a, b) => b.calls - a.calls),
+    selectedDate,
+    dayByModel: Object.values(dayModels).sort((a, b) => b.credit - a.credit || b.calls - a.calls),
     recent,
     totals,
     byModel: [...byModel.values()].sort((a, b) => b.credit - a.credit || b.calls - a.calls),

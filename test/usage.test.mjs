@@ -129,8 +129,58 @@ describe('resetUsage / usageSnapshot', () => {
   test('快照包含必要字段', () => {
     usage.resetUsage();
     const snap = usage.usageSnapshot(7);
-    for (const k of ['today', 'todayByModel', 'recent', 'totals', 'byModel', 'balance', 'since']) {
+    for (const k of ['today', 'todayByModel', 'recent', 'totals', 'byModel', 'balance', 'since', 'selectedDate', 'dayByModel']) {
       assert.ok(k in snap, `缺少字段 ${k}`);
     }
+  });
+});
+
+describe('usageSnapshot：按日期查询模型排行', () => {
+  test('指定日期只返回当天模型数据，指标口径与记录一致', () => {
+    const subDir = fs.mkdtempSync(path.join(tmpDir, 'by-date-'));
+    fs.writeFileSync(path.join(subDir, 'usage.json'), JSON.stringify({
+      days: {
+        '2026-12-28': {
+          calls: 3, errors: 1, promptTokens: 30, completionTokens: 15, credit: 4,
+          models: {
+            's/m1': { site: 's', model: 'm1', calls: 2, errors: 1, promptTokens: 20, completionTokens: 10, credit: 1 },
+            's/m2': { site: 's', model: 'm2', calls: 1, errors: 0, promptTokens: 10, completionTokens: 5, credit: 3 },
+          },
+        },
+        '2026-12-29': {
+          calls: 5, errors: 0, promptTokens: 50, completionTokens: 25, credit: 10,
+          models: {
+            's/m3': { site: 's', model: 'm3', calls: 5, errors: 0, promptTokens: 50, completionTokens: 25, credit: 10 },
+          },
+        },
+      },
+      balance: {},
+    }));
+    setConfigDir(subDir);
+    const snap = usage.usageSnapshot(7, '2026-12-28');
+    assert.equal(snap.selectedDate, '2026-12-28');
+    // 默认按消耗 credit 降序排行
+    assert.deepEqual(snap.dayByModel.map((m) => m.model), ['m2', 'm1']);
+    const m1 = snap.dayByModel.find((m) => m.model === 'm1');
+    assert.deepEqual(
+      { calls: m1.calls, errors: m1.errors, promptTokens: m1.promptTokens, completionTokens: m1.completionTokens, credit: m1.credit },
+      { calls: 2, errors: 1, promptTokens: 20, completionTokens: 10, credit: 1 },
+    );
+    assert.ok(!snap.dayByModel.some((m) => m.model === 'm3'), '不应混入其他日期的模型');
+    // 累计排行不受日期参数影响
+    assert.equal(snap.byModel.length, 3);
+  });
+
+  test('无记录日期返回空列表，非法日期回退为今天', () => {
+    usage.resetUsage();
+    const empty = usage.usageSnapshot(7, '2020-01-01');
+    assert.equal(empty.selectedDate, '2020-01-01');
+    assert.deepEqual(empty.dayByModel, []);
+
+    usage.recordUsage({ site: 's', model: 'today-m', mode: 'json', status: 200, credit: 2 });
+    const invalid = usage.usageSnapshot(7, 'not-a-date');
+    assert.equal(invalid.selectedDate, usage.usageSnapshot(7).today.date);
+    assert.equal(invalid.dayByModel.length, 1);
+    assert.equal(invalid.dayByModel[0].model, 'today-m');
   });
 });
