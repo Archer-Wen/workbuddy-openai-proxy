@@ -14,7 +14,7 @@ import {
   markExhausted,
 } from './pool.mjs';
 import { getCatalog, mergedModels, parseMultiplier } from './router.mjs';
-import { openChat, queryCredit, classifyFrame, upstreamErrorMessage, supportsCreditQuery } from './upstream.mjs';
+import { openChat, queryCredit, classifyFrame, upstreamErrorMessage, supportsCreditQuery, presentPromotion } from './upstream.mjs';
 import { startLogin, pollLogin } from './device-login.mjs';
 import { usageSnapshot, resetUsage, flushUsage, recordBalance } from './usage.mjs';
 import { recentLogs } from './log.mjs';
@@ -163,6 +163,10 @@ export async function handleConsoleApi(ctx) {
       max_output: m.info?.maxTokens || null,
       alias_of: m.aliasOf || null,
       free: m.mult === 0,
+      // 限免活动元数据（徽标/截止时间/剩余毫秒）与免费额度耗尽后的续费价。
+      // remaining_ms 在这里现算，不随目录缓存一起定格。
+      promotion: m.info?.promotion ? presentPromotion(m.info.promotion) : null,
+      credits_after_quota: m.info?.creditsAfterQuota || null,
     }));
     // 未登录站点的内置清单也列出来，方便用户知道有哪些可登
     for (const s of siteKeys(cfg)) {

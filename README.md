@@ -543,11 +543,31 @@ status.cmd                       # 各站点登录态 + 剩余积分
 node status.mjs --site intl-cli  # 只看某个站点
 ```
 
-`GET /v1/models` 会合并所有已登录站点的目录，并带出**积分倍率**（`credits` 字段，`x0.00` 表示不扣积分）：
+`GET /v1/models` 会合并所有已登录站点的目录，并带出**积分倍率**（`credits` 字段，`x0.00` 表示不扣积分/限时免费活动价）：
 
 ```json
 { "id": "hy3", "site": "cn-cli", "credits": "x0.00 credits", "credits_multiplier": 0 }
 ```
+
+限时免费模型还会带出活动信息（`promotion`）与免费额度耗尽后的续费价（`credits_after_quota`）：
+
+```json
+{
+  "id": "deepseek-v4.1-flash", "site": "cn-cli",
+  "credits": "x0.00", "credits_multiplier": 0, "credits_after_quota": "x0.11",
+  "promotion": {
+    "badge": "限时免费", "color": "#FF0000",
+    "valid_from": "2026-12-31T08:00:00+08:00", "valid_until": "2027-01-15T00:00:00+08:00",
+    "remaining_ms": 1261937473,
+    "text": "12月31日–1月14日，每日赠送免费额度，订阅用户享更高配额。"
+  }
+}
+```
+
+> **倍率口径（活动价优先）**：目录同时读旧接口 `/console/enterprises/personal/models` 与 `/v3/config`。
+> 同一模型以**旧接口**为准 —— 它的 `credits` 已按活动改价（限免期间直接是 `x0.00`，`tags` 带限免徽标、
+> `fieldOverrides` 带额度用完后的续费价）；`/v3/config` 不改价（限免模型仍是原价 `x0.11 credits`），
+> 只用来补旧接口没有的模型。所以限免模型会被当作 0 倍率模型参与选站与排序。
 
 ---
 

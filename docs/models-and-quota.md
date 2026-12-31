@@ -56,12 +56,22 @@ node login.mjs --site intl-cli
 
 ### 模型目录从哪来
 
-每次拉目录会**同时读两个上游接口，然后取并集**：
+每次拉目录会**同时读两个上游接口，取并集**（两边的模型集合互不包含，任一路故障不影响另一路）：
 
-| 端点 | 内容 |
-|---|---|
-| `/v3/config` | 更全：除模型表外还带活动信息（`modelPromotions` / `modelTiers`） |
-| `/console/enterprises/personal/models` | 旧接口，本项目早期只读这一个 |
+| 端点 | 内容 | 合并顺位 |
+|---|---|---|
+| `/console/enterprises/personal/models` | 旧接口：`credits` **已按限时活动改价**（限免 `x0.00`），`tags` 带 `badge:限时免费` 徽标，`fieldOverrides` 带免费额度耗尽后的续费价 | **第一顺位** |
+| `/v3/config` | 模型表 + `modelPromotions` 活动表（`modelTiers` 本账号未下发）；但 `credits` **不改价**，限免模型仍给原价 | 只补旧接口没有的模型 |
+
+> **合并规则：同一模型 id 以旧接口（活动价）为准，`/v3/config` 只补缺。**
+> 反过来（v3 优先）会让限免模型在活动期仍显示原价（如 `deepseek-v4.1-flash` 的 `x0.11 credits`），
+> 也会丢掉限免徽标与续费价。限免徽标/截止时间来自 `tags` 的 `badge:限时免费` 与 `modelPromotions`
+> 的生效窗口（`schedule.validFrom/validUntil`），因此只挂在旧接口这一份上；旧接口整路挂掉时
+> 退回 `/v3/config` 原价（降级态，不带活动信息）。本地不自行套 `discount`，避免两套价格口径。
+>
+> 限免模型的 `credits` 是 `x0.00` → 按 0 倍率参与选站与排序；`/v1/models` 还带 `promotion`
+> （徽标/截止时间/`remaining_ms`）与 `credits_after_quota`（免费额度用完后按 `quota_continue` 的续费价计费）。
+> 接口里没有「剩余免费额度」数字，余量只能靠是否触发 `quota_continue` 判断。
 
 两个接口返回的**模型部分结构相同**：`data.models` 是全量表，
 真正能不能用要看 `data.agents` 里 `name === 'cli'` 那一条的 `models` 白名单

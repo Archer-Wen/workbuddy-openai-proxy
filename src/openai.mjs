@@ -1,6 +1,6 @@
 // OpenAI 兼容路由：/v1/models、/v1/chat/completions（流式 + 非流式，支持工具调用）
 // 多站点：请求里的 model 可写裸 ID（自动选站点），也可写 `站点/模型` 显式指定。
-import { openChat, openChatRotating, aggregateFrames, classifyFrame, upstreamErrorMessage, newId } from './upstream.mjs';
+import { openChat, openChatRotating, aggregateFrames, classifyFrame, upstreamErrorMessage, newId, presentPromotion } from './upstream.mjs';
 import { ensureToken } from './auth.mjs';
 import { isQuotaError } from './pool.mjs';
 import { resolveTarget, mergedModels, parseMultiplier, isExcluded } from './router.mjs';
@@ -342,10 +342,14 @@ export async function handleModels(ctx) {
       site: m.site,
     };
     if (info.credits) {
-      item.credits = info.credits; // 上游原始串，如 "x0.79 credits"
+      item.credits = info.credits; // 上游原始串，如 "x0.79 credits"；限免期间活动价为 "x0.00"
       const mult = parseMultiplier(info.credits);
       if (Number.isFinite(mult)) item.credits_multiplier = mult;
     }
+    // 额度耗尽后的续费价（只有限免模型才有）与限免活动元数据（remaining_ms 每次响应现算）
+    if (info.creditsAfterQuota) item.credits_after_quota = info.creditsAfterQuota;
+    const promotion = presentPromotion(info.promotion);
+    if (promotion) item.promotion = promotion;
     if (info.contextWindow) item.context_window = info.contextWindow;
     if (info.maxTokens) item.max_output_tokens = info.maxTokens;
     if (info.supportsImages) item.supports_images = true;

@@ -372,7 +372,7 @@
         <button class="btn" onclick="setDefault('default')">恢复为 default</button>
         <button class="btn" id="probeBtn" onclick="probeVisible()">探测可见模型</button>
       </div>
-      <p class="hint">点表格里的「设为默认」即可切换。带 <span class="pill free">免费</span> 的是实测 0 扣费模型。<br>
+      <p class="hint">点表格里的「设为默认」即可切换。倍率取站点旧模型接口的<b>活动改后价</b>（<b>限时免费</b> 期间为 x0.00，下方标注截止时间与免费额度耗尽后的续费价）；带 <span class="pill free">免费</span> 的是 0 扣费模型。<br>
       注意：目录来自各站点实时接口，国际版控制台接口不稳定时会用内置清单兜底，因此个别模型可能标了「未探测」。</p>
       <div class="table-wrap" style="max-height:62vh"><table id="modelTable"><thead><tr>
         <th>模型 ID</th><th>站点</th><th>倍率</th><th>上下文</th><th>名称</th><th>探测</th><th></th>
@@ -611,7 +611,35 @@ async function loadModels() {
   renderModels();
 }
 
+function fmtDateTime(iso) {
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? new Date(t).toLocaleString() : String(iso);
+}
+
+function fmtRemaining(ms) {
+  if (ms === null || ms === undefined) return '';
+  if (ms <= 0) return '已截止';
+  const d = Math.floor(ms / 86400000);
+  const h = Math.floor((ms % 86400000) / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  if (d >= 1) return `${d} 天 ${h} 小时`;
+  if (h >= 1) return `${h} 小时 ${m} 分`;
+  return `${Math.max(1, m)} 分钟`;
+}
+
 function multText(m) {
+  const p = m.promotion;
+  if (p) {
+    // 限时免费：徽标 + 活动价 + 截止时间（剩余时间由服务端每次响应现算）+ 额度耗尽后的续费价
+    const parts = [`<span class="pill free" title="${esc(p.text || '')}">${esc(p.badge)}</span> <span class="pill free">${esc(m.credits || 'x0.00')}</span>`];
+    if (p.valid_until) {
+      parts.push(`<div class="muted" style="font-size:var(--fz-xs);margin-top:3px">截止 ${esc(fmtDateTime(p.valid_until))}（${esc(fmtRemaining(p.remaining_ms))}）</div>`);
+    }
+    if (m.credits_after_quota) {
+      parts.push(`<div class="muted" style="font-size:var(--fz-xs);margin-top:2px">额度耗尽后按 ${esc(m.credits_after_quota)} 计费</div>`);
+    }
+    return parts.join('');
+  }
   if (m.free) return '<span class="pill free">免费 x0.00</span>';
   if (m.credits) return `<span class="pill paid">${esc(m.credits)}</span>`;
   if (m.multiplier !== null) return `<span class="pill paid">x${m.multiplier}</span>`;

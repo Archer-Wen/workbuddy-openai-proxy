@@ -679,7 +679,111 @@ function fetchWithTimeout(url, { timeoutMs, ...init } = {}) {
  * 抽成独立函数是为了能脱离网络单测：端点拉取失败/结构变化时，
  * 这里的边界处理（缺 agents、缺 cli、白名单为空）才是最容易出错的地方。
  */
-export function parseModelDocument(json) {
+/** 「限时免费」徽标标签：旧接口把活动徽标塞在模型的 tags 里，形如 "badge:限时免费:#FF0000"。 */
+const 限时免费徽标 = '限时免费';
+const 徽标正则 = /^badge:([^:#]+)(?::(#[0-9a-fA-F]{3,8}))?$/;
+
+/** 从 tags 里抽出 badge 标签；craft 这类非徽标标签直接忽略。 */
+function parseBadges(tags) {
+  const out = [];
+  for (const t of Array.isArray(tags) ? tags : []) {
+    if (typeof t !== 'string') continue;
+    const m = t.match(徽标正则);
+    if (m) out.push({ label: m[1], color: m[2] || null });
+  }
+  return out;
+}
+
+/**
+ * 活动是否在生效窗口内。
+ *
+ * 判定顺序：先看 schedule.validFrom / validUntil（带时区的精确时间戳，上游活动都带）；
+ * 没给精确时间窗时退回 matchers 里的 date_range（日期粒度，按活动时区的「当天日期」比较，
+ * end 含当天）；两者都没有时，enabled 即视为生效。
+ *
+ * 只判时间窗，不判 matchers 里的 limit_authorized 等授权条件 —— 价格以旧接口实际下发的为准，
+ * 这里只决定「要不要挂限免徽标」。
+ */
+export function promotionActive(promotion, now = Date.now()) {
+  if (!promotion || promotion.enabled === false) return false;
+  const s = promotion.schedule || {};
+  const 起 = Date.parse(s.validFrom || '');
+  const 止 = Date.parse(s.validUntil || '');
+  if (Number.isFinite(起) && now < 起) return false;
+  if (Number.isFinite(止) && now >= 止) return false;
+  if (Number.isFinite(起) || Number.isFinite(止)) return true;
+
+  const dr = (Array.isArray(promotion.matchers) ? promotion.matchers : [])
+    .map((m) => m && m.date_range)
+    .find(Boolean);
+  if (!dr || (!dr.start && !dr.end)) return true;
+  let 今天;
+  try {
+    今天 = new Intl.DateTimeFormat('en-CA', {
+      timeZone: s.timezone || 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(now));
+  } catch {
+    // 时区名非法时不判日期，宁可视为生效（真正计费的是上游）
+    return true;
+  }
+  if (dr.start && 今天 < dr.start) return false;
+  if (dr.end && 今天 > dr.end) return false;
+  return true;
+}
+
+/**
+ * 在文档的 data.modelPromotions 里找针对某模型的活动。
+ * found=false 表示文档根本没下发活动表（或没有一条提到这个模型）；active 是生效中的那条（多条取 priority 最大）。
+ */
+function pickPromotion(doc, id, now) {
+  const list = Array.isArray(doc?.data?.modelPromotions) ? doc.data.modelPromotions : [];
+  const 命中 = list.filter((p) => p && p.enabled !== false && Array.isArray(p.modelIds) && p.modelIds.includes(id));
+  if (!命中.length) return { found: false, active: null };
+  const active = 命中
+    .filter((p) => promotionActive(p, now))
+    .sort((a, b) => (Number(b.priority) || 0) - (Number(a.priority) || 0))[0] || null;
+  return { found: true, active };
+}
+
+/**
+ * fieldOverrides.credits 里 matcher 为 { quota_continue: true } 的值：
+ * 每日免费额度用完（续费继续）后的计费倍率，如 "x0.11"。找不到返 null。
+ */
+function parseAfterQuotaCredits(m) {
+  const list = m?.fieldOverrides?.credits;
+  if (!Array.isArray(list)) return null;
+  for (const o of list) {
+    const 续费 = (Array.isArray(o?.matchers) ? o.matchers : []).some((mt) => mt && mt.quota_continue === true);
+    if (续费 && o?.value) return String(o.value);
+  }
+  return null;
+}
+
+/**
+ * 合并两路模型目录（限时活动「活动价优先」规则）。
+ *
+ * 规则：同一 id 以第一顺位为准，第二顺位只补第一顺位没有的 id。
+ * fetchModels 里第一顺位固定是旧模型接口 `/console/enterprises/personal/models` ——
+ * 它的 credits 已按活动改价（限免模型直接给 x0.00），并带 tags 徽标与 fieldOverrides 续费价；
+ * `/v3/config` 的 credits 不改价（限免模型仍给原价 x0.11 credits），只适合当补集。
+ *
+ * 这个顺序曾经反过来（v3 优先，理由是「信息更全」），代价是限免期间
+ * deepseek-v4.1-flash 仍显示 x0.11 credits、也没有限免徽标 —— 因为 v3 那一份没按活动改价。
+ * 所以规则固定为：**价格与活动信息以旧接口为准，v3 仅补位**；也不在本地自行套 discount，
+ * 避免出现两套价格口径。旧接口整路挂掉时退回 v3 原价（降级态），不臆造活动价。
+ */
+export function mergeModelSources(主, 补) {
+  const out = new Map();
+  for (const m of Array.isArray(主) ? 主 : []) {
+    if (m && m.id && !out.has(m.id)) out.set(m.id, m);
+  }
+  for (const m of Array.isArray(补) ? 补 : []) {
+    if (m && m.id && !out.has(m.id)) out.set(m.id, m);
+  }
+  return [...out.values()];
+}
+
+export function parseModelDocument(json, { now = Date.now() } = {}) {
   const data = json?.data;
   if (!data || typeof data !== 'object') return [];
   const models = Array.isArray(data.models) ? data.models : [];
@@ -690,32 +794,80 @@ export function parseModelDocument(json) {
   const cliIds = cli?.models?.length ? new Set(cli.models) : null;
   return models
     .filter((m) => m && m.id && !m.disabled && (!cliIds || cliIds.has(m.id)))
-    .map((m) => ({
-      id: m.id,
-      name: m.name || m.id,
-      credits: m.credits || null, // 积分倍率，如 "x0.79 credits"；x0.00 表示不扣积分
-      contextWindow: m.maxInputTokens || null,
-      maxTokens: m.maxOutputTokens || null,
-      supportsImages: Boolean(m.supportsImages),
-      supportsToolCall: Boolean(m.supportsToolCall),
-      supportsReasoning: Boolean(m.supportsReasoning),
-    }));
+    .map((m) => {
+      const badge = parseBadges(m.tags).find((b) => b.label === 限时免费徽标);
+      // 活动信息只认旧接口这一份：旧接口的 credits 已按活动改价（限免 x0.00）且有 tags 徽标，
+      // 再配上 modelPromotions 的生效窗口才自洽；/v3/config 的 credits 没改价（限免仍 x0.11），
+      // 若也挂「限时免费」会变成「徽标免费、倍率收费」的自相矛盾，故它（无 tags）不挂活动。
+      let promotion = null;
+      if (badge) {
+        const { found, active } = pickPromotion(json, m.id, now);
+        if (!found) {
+          // 有徽标标签但上游没下发活动表：照样标限免，只是没有截止时间
+          promotion = { id: null, badge: badge.label, color: badge.color, validFrom: null, validUntil: null, text: null };
+        } else if (active) {
+          promotion = {
+            id: active.id || null,
+            badge: badge.label,
+            color: badge.color || active.badge?.color || null,
+            validFrom: active.schedule?.validFrom || null,
+            validUntil: active.schedule?.validUntil || null,
+            text: active.hover?.textZh || null,
+          };
+        }
+        // found 但没有生效活动（未开始/已过期）：不挂徽标（badge.display = activeOnly）
+      }
+      return {
+        id: m.id,
+        name: m.name || m.id,
+        credits: m.credits || null, // 积分倍率，如 "x0.79 credits"；x0.00 表示不扣积分（限免活动价也是 x0.00）
+        creditsAfterQuota: parseAfterQuotaCredits(m), // 免费额度耗尽后的续费价，如 "x0.11"
+        promotion, // 限时免费活动元数据；非活动模型为 null
+        contextWindow: m.maxInputTokens || null,
+        maxTokens: m.maxOutputTokens || null,
+        supportsImages: Boolean(m.supportsImages),
+        supportsToolCall: Boolean(m.supportsToolCall),
+        supportsReasoning: Boolean(m.supportsReasoning),
+      };
+    });
 }
 
 /**
- * 拉取站点可用模型清单（含积分倍率）。
+ * 把内部活动元数据转成对外返回结构。
+ *
+ * remaining_ms 必须每次组装响应时现算：模型目录有 5 分钟缓存，
+ * 若在缓存时算死，控制台的「剩余时间」会停在旧值。
+ */
+export function presentPromotion(promotion, now = Date.now()) {
+  if (!promotion) return null;
+  const out = { badge: promotion.badge, color: promotion.color || null };
+  if (promotion.text) out.text = promotion.text;
+  if (promotion.validFrom) out.valid_from = promotion.validFrom;
+  if (promotion.validUntil) out.valid_until = promotion.validUntil;
+  const 起 = Date.parse(promotion.validFrom || '');
+  const 止 = Date.parse(promotion.validUntil || '');
+  if (Number.isFinite(止)) out.remaining_ms = Math.max(0, 止 - now);
+  if (Number.isFinite(起) && now < 起) out.starts_in_ms = 起 - now;
+  return out;
+}
+
+/**
+ * 拉取站点可用模型清单（含积分倍率、限免活动、续费价）。
  *
  * 返回 `{ models, accountId, sources }`：
  *   - `accountId` 必带 —— 目录是按账号下发的，缓存只按站点做键会把 A 号的目录命中给 B 号；
  *   - `sources` 记录这次用了哪个端点，出问题时光看日志就知道是哪一路坏的。
  *
- * **为什么两个端点都要读、然后合并**：
- * 实测（2026-11，cn-cli，同一账号）两者的模型集合**互不包含**：
- *   - 旧接口 `/console/enterprises/personal/models` 有 `auto`（虚拟自动路由），`/v3/config` 没有；
- *   - `/v3/config` 有 `minimax-m2.7`，旧接口那天没给。
- * 所以「换成 /v3/config 主源、旧接口兜底」这个策略是错的 —— 兜底意味着正常情况下旧接口根本不读，
- * 于是 `auto` 这种真实可用、且被默认配置写进 seedModels 的模型会直接从目录里消失。
- * 正确做法是两路都读、取并集，任何一路失败都不影响另一路的结果。
+ * **为什么两个端点都要读、然后合并且旧接口优先**：
+ * 实测（2026-12，cn-cli，同一账号）两者的模型集合**互不包含**：
+ *   - 旧接口 `/console/enterprises/personal/models` 有 `auto` 等虚拟路由，`/v3/config` 没有；
+ *   - `/v3/config` 有旧接口那天没给的模型（如 `glm-5.0-turbo`）。
+ * 所以不是「v3 主源、旧接口兜底」；两路都读，坏了一路不影响另一路。
+ *
+ * **合并顺序（活动价优先）**：旧接口在前作为第一顺位，`/v3/config` 只补它没有的 id。
+ * 原因是价格口径：旧接口的 credits 已按限时活动改价（限免模型给 `x0.00`，附带 tags 徽标与
+ * fieldOverrides 续费价），`/v3/config` 不改价（限免模型仍是原价 `x0.11 credits`）。
+ * 合并规则本身见 `mergeModelSources`。
  */
 export async function fetchModels(cfg, site) {
   const siteCfg = cfg.sites[site];
@@ -755,33 +907,31 @@ export async function fetchModels(cfg, site) {
     return json;
   };
 
-  const 结果 = new Map(); // id → model
   const sources = [];
   const 失败 = []; // { label, error }
+  let 旧接口模型 = null;
+  let 配置接口模型 = null;
 
-  // /v3/config 先读：它信息更全（带 modelPromotions / modelTiers），
-  // 但**不作为唯一来源**——它缺 auto，所以下面必须再读旧接口取并集。
-  try {
-    const j = await getJson('/v3/config', '配置接口');
-    for (const m of parseModelDocument(j)) {
-      if (!结果.has(m.id)) 结果.set(m.id, m);
-    }
-    sources.push('v3-config');
-  } catch (e) {
-    warn(`[${site}] /v3/config 不可用，改用旧模型接口：${e.message}`);
-    失败.push({ label: '配置接口', error: e });
-  }
-
-  // 旧接口：补上 /v3/config 没有的模型（实测差集里有 auto）
+  // 第一顺位：旧模型接口。它下发的是**按限时活动改价后的** credits（限免 x0.00 + 徽标 + 续费价），
+  // 是「活动价优先」规则的价格与活动信息来源（规则见 mergeModelSources）。
   try {
     const j = await getJson('/console/enterprises/personal/models', '模型接口');
-    for (const m of parseModelDocument(j)) {
-      if (!结果.has(m.id)) 结果.set(m.id, m);
-    }
+    旧接口模型 = parseModelDocument(j);
     sources.push('personal-models');
   } catch (e) {
-    warn(`[${site}] 旧模型接口不可用：${e.message}`);
+    warn(`[${site}] 旧模型接口不可用，改用 /v3/config 补位：${e.message}`);
     失败.push({ label: '模型接口', error: e });
+  }
+
+  // 第二顺位：/v3/config。只补旧接口没有的模型（实测差集如 glm-5.0-turbo）；
+  // 它不改价，不能让它覆盖旧接口那一份（否则限免模型会退回原价 x0.11）。
+  try {
+    const j = await getJson('/v3/config', '配置接口');
+    配置接口模型 = parseModelDocument(j);
+    sources.push('v3-config');
+  } catch (e) {
+    warn(`[${site}] /v3/config 不可用（仅用旧模型接口目录）：${e.message}`);
+    失败.push({ label: '配置接口', error: e });
   }
 
   // 两路都失败才算真失败：否则单端点抖动会让整个目录退回内置清单。
@@ -798,7 +948,9 @@ export async function fetchModels(cfg, site) {
     });
   }
 
-  return { accountId: accountId || null, models: [...结果.values()], sources };
+  // 规则：同一 id 取第一顺位（旧接口/活动价），v3 只补缺
+  const models = mergeModelSources(旧接口模型 || [], 配置接口模型 || []);
+  return { accountId: accountId || null, models, sources };
 }
 
 /**
