@@ -26,7 +26,7 @@ const loginStates = new Map(); // site → { state, authUrl, at }
 /**
  * 从 package.json 读版本号。
  *
- * 原先这里是硬编码的 '1.1.0'，结果 package.json 升到 1.2.0 后控制台还显示旧版本，
+ * 原先这里是硬编码的版本号，结果 package.json 升级后控制台还显示旧版本，
  * 排查问题时对着版本号看会误导。改成单一来源，不再两处维护。
  * 读不到时返回 'unknown' 而不是抛错——控制台不该因为读不到版本号就打不开。
  */
